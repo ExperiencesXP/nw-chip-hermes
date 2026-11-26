@@ -1,0 +1,11 @@
+{
+  "name": "neuralwatt-quota",
+  "label": "Neuralwatt Quota",
+  "description": "Neuralwatt energy allowance — remaining kWh against the subscription plus the derived daily free energy, in the desktop status bar and via /usage",
+  "icon": "Zap",
+  "version": "1.2.0",
+  "tab": {
+    "hidden": true
+  },
+  "api": "plugin_api.py"
+}

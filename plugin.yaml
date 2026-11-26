@@ -1,0 +1,32 @@
+# Neuralwatt Quota — energy allowance in the desktop status bar.
+#
+# Two halves, installed as one folder:
+#   dashboard/plugin_api.py  -> GET /api/plugins/neuralwatt-quota/quota
+#   desktop/plugin.js        -> the statusBar.right chip (copied into
+#                               $HERMES_HOME/desktop-plugins/ by the app shell)
+#
+# The desktop half is opt-in: it inventories in Settings -> Plugins and stays
+# off until it is switched on.
+
+name: neuralwatt-quota
+version: 1.2.0
+manifest_version: 2
+api_version: 1
+description: "Neuralwatt energy allowance — remaining kWh against the subscription plus the derived daily free energy, in the desktop status bar and via /usage."
+author: Alexander Noah Morthorst (ExperiencesXP), Hermes Agent
+license: MIT
+homepage: https://portal.neuralwatt.com/docs/api/quota
+tags: [desktop, statusbar, neuralwatt, energy, usage]
+requires_plugins:
+  - id: neuralwatt
+    version_range: ">=1.0"
+requires_env:
+  - name: HERMES_CUSTOM_NEURALWATT_API_KEY
+    description: "Neuralwatt API key (the var the neuralwatt provider config declares as key_env)"
+    url: "https://portal.neuralwatt.com"
+    secret: true
+config_schema:
+  poll_seconds:
+    type: int
+    default: 60
+    description: "Background refresh interval for the status-bar chip, in seconds. 0 = only after a turn completes."
