@@ -378,8 +378,7 @@ const POLL_DEFAULT = 60
 
 const COMPACT_STORAGE_KEY = 'compact'
 
-/** Daily free energy is a promo the API never reports; the +50 Wh
- *  email-subscriber bonus is the account-dependent part, so it is a switch. */
+/** Optional email bonus for the legacy free-energy estimate. */
 const BONUS_STORAGE_KEY = 'bonusWh'
 const BONUS_DEFAULT = 50
 
@@ -443,15 +442,21 @@ function EnergyChip() {
   const compact = useValue($compact)
   const { data, isPending } = useQuota()
   const quota = data && data.available ? data : null
-  const used = quota ? usedPct(quota) : null
+  const dailyOnly = quota?.has_subscription === false
+  const free = quota?.free_energy
+  let used = quota ? usedPct(quota) : null
+  let fullText = isPending ? '…' : '—'
 
-  const fullText = quota
-    ? quota.in_overage
+  if (dailyOnly) {
+    used = free?.active ? num(free.pct_used) : null
+    if (free?.active) {
+      fullText = t('chip_daily', free.remaining_wh.toFixed(1))
+    }
+  } else if (quota) {
+    fullText = quota.in_overage
       ? t('chip_overage', kwh(quota.kwh_used))
       : t('chip_full', pctText(used), kwh(quota.kwh_remaining))
-    : isPending
-      ? '…'
-      : '—'
+  }
 
   return jsxs(Popover, {
     children: [
@@ -464,7 +469,7 @@ function EnergyChip() {
           icon: ICON,
           stale: Boolean(data && data.stale),
           title: t('tooltip'),
-          tone: quota ? quotaTone(quota) : 'normal'
+          tone: dailyOnly ? toneForUsed(used) : quota ? quotaTone(quota) : 'normal'
         })
       }),
       jsx(PopoverContent, {
@@ -490,10 +495,19 @@ function FreeEnergy({ bonus, free, onBonus, t }) {
   const notes = []
 
   if (usedWh !== null) {
-    notes.push(allowance === null ? `${usedWh.toFixed(1)} Wh` : t('free_amount', usedWh.toFixed(1), allowance.toFixed(0)))
+    const usedLabel = usedWh.toFixed(1)
+    notes.push(allowance === null ? `${usedLabel} Wh` : t('free_amount', usedLabel, Number(allowance.toFixed(1))))
   }
 
-  notes.push(t('free_reset'))
+  const remaining = num(free.remaining_wh)
+  if (!free.derived && remaining !== null) {
+    notes.push(t('free_left', remaining.toFixed(1)))
+  }
+
+  const reset = free.derived ? t('free_reset') : resetText(t, free.day_end)
+  if (reset) {
+    notes.push(reset)
+  }
 
   const endsAt = String(free.promo_end || '').slice(0, 10)
 
@@ -509,12 +523,14 @@ function FreeEnergy({ bonus, free, onBonus, t }) {
     notes.push(free.error)
   }
 
+  const label = !free.derived && free.covered_models?.length ? free.covered_models.join(', ') : t('free')
+
   return jsxs(Section, {
-    hint: t('free_hint'),
-    title: t('section_free'),
+    hint: free.derived ? t('free_hint_estimate') : t('free_hint'),
+    title: free.derived ? t('section_free_estimate') : t('section_free'),
     children: [
-      jsx(Meter, { label: t('free'), note: notes.join(' · '), t, tone: free.exhausted ? 'warn' : undefined, used: pct }, 'meter'),
-      jsx(SwitchRow, { checked: bonus > 0, hint: t('bonus_hint'), label: t('bonus'), onChange: onBonus }, 'bonus')
+      jsx(Meter, { label, note: notes.join(' · '), t, tone: free.exhausted ? 'warn' : undefined, used: pct }, 'meter'),
+      free.derived ? jsx(SwitchRow, { checked: bonus > 0, hint: t('bonus_hint'), label: t('bonus'), onChange: onBonus }, 'bonus') : null
     ]
   })
 }
@@ -563,7 +579,7 @@ function QuotaPanel({ data, t }) {
         : jsxs('div', {
             className: 'min-w-0',
             children: [
-              jsx(
+              quota.has_subscription === false ? null : jsx(
                 Section,
                 {
                   first: true,
@@ -638,13 +654,17 @@ export default {
         tooltip: 'Neuralwatt energy allowance (used)',
         chip_full: (pct, left) => `${pct} · ${left} kWh left`,
         chip_overage: used => `over · ${used} kWh`,
+        chip_daily: left => `${left} Wh free today`,
         section_allowance: 'Allowance',
         period: 'This period',
         left: (left, total) => `${left} of ${total} kWh left`,
-        section_free: 'Free energy today (est.)',
-        free_hint: 'A promo the API does not report: measured from today’s covered-model usage',
+        section_free: 'Free energy today',
+        section_free_estimate: 'Free energy today (est.)',
+        free_hint: 'Daily allowance and usage reported by Neuralwatt',
+        free_hint_estimate: 'Estimated from today’s covered-model usage',
         free: 'Covered models',
         free_amount: (used, total) => `${used} of ${total} Wh`,
+        free_left: left => `${left} Wh left`,
         free_reset: 'resets 00:00 UTC',
         free_ends: end => `promo ends ${end}`,
         free_exhausted: 'exhausted — billed as usual',

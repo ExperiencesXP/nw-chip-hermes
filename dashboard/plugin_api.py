@@ -13,12 +13,8 @@ fields it does not normalize yet. That is what keeps the status-bar chip and
 ``/usage`` from ever disagreeing. If that plugin is absent, we fall back to a
 direct ``GET /v1/quota``.
 
-Daily free energy (a limited-time promo) is the one number the API does NOT
-report: there is no free-energy field in ``/v1/quota`` and no endpoint for it
-(checked against ``docs.neuralwatt.com/llms.txt``, ``openapi.yaml`` and a live
-body). What the API does report is per-model consumed energy for a window, so
-the used-today figure here is DERIVED from ``GET /v1/usage/by-model`` and
-labelled as an estimate. See the block below ``PROMO`` for the basis.
+Daily free energy comes from the quota response, on the charged basis. The
+older by-model estimate is used only when the upstream omits the quota field.
 
 Docs: https://portal.neuralwatt.com/docs/api/quota
       https://docs.neuralwatt.com/billing/daily-free-energy
@@ -63,33 +59,8 @@ MIN_CALL_GAP_S = 1.1
 _last_call_at = 0.0
 
 # ---------------------------------------------------------------------------
-# Daily free energy — a limited-time promo, DERIVED rather than reported.
-#
-# There is no free-energy field anywhere in the API: /v1/quota carries none,
-# docs.neuralwatt.com/llms.txt lists no such endpoint, and openapi.yaml has no
-# such schema (verified 2026-10-22). Only the portal dashboard shows the live
-# balance, behind a browser session.
-#
-# What IS public: per-model consumed energy for a window, one call
-# (GET /v1/usage/by-model). So:
-#
-#     free energy used today = Σ energy_kwh over today's (UTC) rows whose model
-#     the promo covers, capped at the day's allowance.
-#
-# Basis, measured on this account 2026-10-22: 236.9 Wh consumed across 1151
-# requests, 235.8 Wh of it on covered models (deepseek-v4.1-flash + glm-5.3-flash),
-# and /v1/quota's charged subscription.kwh_used moved by 1.6 Wh — which is
-# exactly the UNCOVERED consumption (clef-flash, a -speed lane, a canary row).
-# Free energy therefore draws 1:1 against `energy_kwh` (not the charged basis),
-# and the charged figure is whatever is left after the free allowance.
-#
-# What cannot be derived, and is carried here as configuration instead:
-#   * the allowance per plan, and the +50 Wh email-subscriber bonus,
-#   * the uncovered exception for `-speed` lanes (documented),
-#   * the promo window and the covered model list — the docs say both can change
-#     from one promo to the next, so this is a dated block, not a constant law.
-# Set NEURALWATT_FREE_ENERGY_PROMO=off to hide the row without touching code.
-# ---------------------------------------------------------------------------
+# Legacy estimate for quota responses that omit daily_free_energy altogether.
+# The historical window below bounds the estimate, not the provider's balance.
 PROMO_ENV = "NEURALWATT_FREE_ENERGY_PROMO"
 
 PROMO = {
@@ -405,12 +376,7 @@ def _free_allowance(plan: Any, weekend: bool, bonus_wh: float) -> tuple[float, f
 
 
 def _free_energy(plan: Any, bonus_wh: float, now: datetime) -> dict:
-    """The ``free_energy`` block the chip renders.
-
-    ``used_wh`` is an ESTIMATE: the allowance itself is configuration (the API
-    never reports the remaining free balance), while the consumption behind it is
-    measured from ``/v1/usage/by-model``.
-    """
+    """Estimate free energy from by-model consumption for older quota responses."""
     start, end = _parse_dt(PROMO["start"]), _parse_dt(PROMO["end"])
     active = bool(_promo_configured() and start and end and start <= now < end)
     weekend = now.weekday() >= 5
@@ -462,6 +428,34 @@ def _free_energy(plan: Any, bonus_wh: float, now: datetime) -> dict:
     }
 
 
+def _reported_free_energy(value: Any) -> dict:
+    """Map the provider's charged kWh to the chip's Wh fields."""
+    block = {"active": False, "derived": False}
+    if not isinstance(value, dict):
+        return block
+    included = _num(value.get("kwh_included"))
+    used = _num(value.get("kwh_used"))
+    remaining = _num(value.get("kwh_remaining"))
+    reset = _parse_dt(value.get("reset_at"))
+    if (
+        included is None or included <= 0 or used is None or used < 0
+        or remaining is None or remaining < 0 or reset is None
+    ):
+        return block
+    labels = value.get("model_labels")
+    return block | {
+        "active": True,
+        "allowance_wh": round(included * 1000, 6),
+        "used_wh": round(used * 1000, 6),
+        "remaining_wh": round(remaining * 1000, 6),
+        "pct_used": round(min(100.0, used / included * 100.0), 1),
+        "exhausted": remaining == 0,
+        "day_end": reset.isoformat(),
+        "covered_models": [label for label in labels if isinstance(label, str)]
+        if isinstance(labels, list) else [],
+    }
+
+
 def _normalize(body: dict) -> dict:
     """``/v1/quota`` body → the flat payload the status-bar chip renders.
 
@@ -496,8 +490,16 @@ def _normalize(body: dict) -> dict:
         "lifetime_cost_usd": _num(lifetime.get("cost_usd")),
     }
 
+    if "daily_free_energy" in body:
+        payload["free_energy"] = _reported_free_energy(body["daily_free_energy"])
+
     if subscription is None:
-        payload["error"] = "no active subscription on this account"
+        # Pay-as-you-go accounts can have a daily allocation, too.
+        if payload.get("free_energy", {}).get("active"):
+            payload["available"] = True
+            payload["has_subscription"] = False
+        else:
+            payload["error"] = "no active subscription on this account"
         return payload
 
     included = _num(subscription.get("kwh_included"))
@@ -575,13 +577,16 @@ def _quota_payload(force: bool) -> dict:
 
 @router.get("/quota")
 def get_quota(force: bool = False, bonus_wh: Optional[float] = None) -> dict:
-    """Quota snapshot plus the derived daily free-energy block.
-
-    ``bonus_wh`` overrides the documented +50 Wh email-subscriber bonus (0 turns
-    it off); omitted means the promo's default. It is the one input the API
-    cannot answer, so the chip lets the user correct it.
-    """
-    payload = _quota_payload(force)
-    bonus = PROMO["email_bonus_wh"] if bonus_wh is None else max(0.0, min(500.0, bonus_wh))
-    payload["free_energy"] = _free_energy(payload.get("plan"), bonus, datetime.now(timezone.utc))
+    """Quota snapshot and daily free energy; bonus_wh only adjusts a legacy estimate."""
+    payload = dict(_quota_payload(force))
+    now = datetime.now(timezone.utc)
+    if "free_energy" in payload:
+        free = payload["free_energy"]
+        reset = _parse_dt(free.get("day_end"))
+        if not _promo_configured() or (reset is not None and reset <= now):
+            # Do not let a cached snapshot from the previous day masquerade as today's quota.
+            payload["free_energy"] = {"active": False, "derived": False}
+    else:
+        bonus = PROMO["email_bonus_wh"] if bonus_wh is None else max(0.0, min(500.0, bonus_wh))
+        payload["free_energy"] = _free_energy(payload.get("plan"), bonus, now)
     return payload

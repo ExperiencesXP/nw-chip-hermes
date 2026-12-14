@@ -47,51 +47,18 @@ using it for "how much is left" understates the remaining allowance. This packag
 the charged basis, and the docs' trailing-30-day gap is visible proof: 1.3488 kWh
 consumed vs 1.1295 kWh charged.
 
-## Daily free energy (promo) — derived, not reported
+## Daily free energy
 
-During a free-energy promo (first run: 2026-10-14 → 2026-12-31) energy-billed accounts get a
-daily allowance of free Wh on a covered model set, drawn before anything else, reset at
-00:00 UTC. The API does **not** report the balance: `/v1/quota` carries no free-energy field,
-`docs.neuralwatt.com/llms.txt` lists no such endpoint, `openapi.yaml` has no such schema, and
-the live body agrees. Only the portal dashboard shows it, behind a browser session.
+The popover shows the daily allowance, charged usage, eligible models and next reset from
+[Neuralwatt’s quota API](https://docs.neuralwatt.com/api/quota#daily-free-energy), in Wh.
+It shows the daily balance for eligible pay-as-you-go accounts as well as subscribers.
+The provider includes any applicable bonuses in the allowance. A null balance hides the row,
+and a cached daily balance is hidden once its reset time passes.
 
-So the popover row is an **estimate**, built from the one thing that is public —
-`GET /v1/usage/by-model` for the current UTC day:
-
-```
-free energy used today = Σ energy_kwh over today's rows whose model the promo covers
-                         (capped at the day's allowance)
-```
-
-Covered = `deepseek-v4-flash`, `deepseek-v4.1-flash`, `glm-5.3-flash`, matched on **either**
-model identity (a request can arrive through an alias like `nw-flash`) and excluding
-`-speed` lanes, which the docs bill normally even on a covered backend.
-
-The basis was measured, not assumed — 2026-10-22 on this account: 236.9 Wh consumed across
-1151 requests, 235.8 Wh of it on covered models, while `/v1/quota`'s charged
-`subscription.kwh_used` moved by **1.6 Wh**, which is exactly the uncovered consumption
-(`clef-flash` + one `-speed` lane + a canary row). Free energy therefore draws 1:1 against
-`energy_kwh`, not against the charged basis — and the charged figure is what is left after it.
-
-What cannot be derived is carried as configuration in `dashboard/plugin_api.py` (`PROMO`):
-the per-plan table (Basic 50 / Standard 100 / Pro 200 / Max 500 Wh), the +50 Wh
-email-subscriber bonus, the 50 % weekend uplift (Sat/Sun UTC), the promo window and the
-covered set. The docs say the amounts and the covered models can change from one promo to
-the next, so this is a dated block, not a law.
-
-| Behaviour | |
-|---|---|
-| Allowance | `base(plan) × weekend + bonus`; the +50 Wh email bonus is a toggle in the popover (`bonus_wh` query param, persisted in plugin storage) because it is the one part that depends on the account |
-| Row | `Free today (est.) 240.3 / 250 Wh`, sub-line `resets 00:00 UTC · promo ends 2026-12-31` |
-| Exhausted | `used_wh` saturates at the allowance and the row turns amber: `exhausted — billed as usual` |
-| Outside a promo / `NEURALWATT_FREE_ENERGY_PROMO=off` | the row disappears entirely |
-| Cost | one extra upstream call per `FREE_TTL_S` (120 s), spaced `MIN_CALL_GAP_S` (1.1 s) after the quota call — the same 1 req/s limiter, so they can never collide |
-
-The window is checked, not assumed: the usage endpoints silently fall back to their default
-window on an unparseable date (documented), so `_fetch_by_model` rejects a response whose
-`period.start` is not the requested day rather than reporting the wrong day's number.
-
-
+For older responses that omit `daily_free_energy`, the chip can show a labeled estimate
+during its configured legacy promo window. Only that estimate uses the by-model usage call
+and the optional email-subscriber bonus switch. Set `NEURALWATT_FREE_ENERGY_PROMO=off` to
+hide the daily meter.
 
 ## Behaviour
 
